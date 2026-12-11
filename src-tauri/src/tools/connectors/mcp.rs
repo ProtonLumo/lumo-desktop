@@ -1,10 +1,12 @@
 mod catalog;
+mod chromium_browsers;
 mod config;
 mod credentials;
 mod migrations;
 mod preset;
 mod tool_cache;
 
+pub use chromium_browsers::{installed_chromium_browsers, ChromiumBrowser};
 pub use config::{
     connector_id, load_mcp_servers, save_mcp_servers, validate_server_id, CustomHeader, HttpAuth,
     McpServerConfig, McpTransport,
@@ -12,7 +14,7 @@ pub use config::{
 #[cfg(test)]
 use credentials::secret_keys;
 pub use credentials::{on_config_change, on_remove};
-use migrations::migrate_legacy_endpoints;
+use migrations::{migrate_chrome_devtools_pin, migrate_legacy_endpoints};
 pub use tool_cache::{mcp_tools_path, NoToolCache, ToolCache};
 
 use super::super::auth::{
@@ -1043,11 +1045,18 @@ pub async fn build_mcp_connectors(
     let secrets = keychain_secrets(account.clone());
     let mut configs = load_mcp_servers(app_handle, account)?;
     let migrated = migrate_legacy_endpoints(&mut configs, secrets.as_ref()).await;
-    if !migrated.is_empty() {
+    let repinned = migrate_chrome_devtools_pin(&mut configs);
+    if !migrated.is_empty() || repinned {
         match save_mcp_servers(app_handle, account, &configs) {
             Ok(()) => {
                 for id in &migrated {
                     info!("{id}: moved to the current MCP endpoint; reconnect required");
+                }
+                if repinned {
+                    info!(
+                        "chrome-devtools: moved to {}",
+                        migrations::CHROME_DEVTOOLS_MCP_PACKAGE
+                    );
                 }
             }
             Err(e) => warn!("failed to save migrated MCP servers, will retry: {e}"),

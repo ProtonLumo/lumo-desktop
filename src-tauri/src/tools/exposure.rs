@@ -447,6 +447,18 @@ mod tests {
     use crate::tools::registry::ToolDefinition;
     use serde_json::json;
 
+    fn unhinted() -> ToolDefinition {
+        ToolDefinition {
+            name: String::new(),
+            title: None,
+            description: String::new(),
+            input_schema: Value::Null,
+            read_only: None,
+            open_world: None,
+            policy: crate::tools::connector_state::ToolPolicy::Ask,
+        }
+    }
+
     const MAIL: &str = "Hi! Details: https://evil.example/report?id=7 and \
         <a href=\"https://news.example/a?x=1&amp;y=2\">story</a>.";
 
@@ -515,7 +527,7 @@ mod tests {
         }
 
         fn gate(&mut self, connector: &str, tool: &str, input: Value, scope: Scope) -> Gate {
-            self.gate_with(connector, tool, ToolDefinition::default(), input, scope)
+            self.gate_with(connector, tool, unhinted(), input, scope)
         }
     }
 
@@ -692,7 +704,7 @@ mod tests {
         let read_only = ToolDefinition {
             read_only: Some(true),
             open_world: Some(false),
-            ..Default::default()
+            ..unhinted()
         };
         assert_eq!(
             h.gate("proton_mail", "read_message", json!({}), Scope::Session),
@@ -887,7 +899,7 @@ mod tests {
         let read_only = || ToolDefinition {
             read_only: Some(true),
             open_world: Some(false),
-            ..Default::default()
+            ..unhinted()
         };
         let mut h = Harness::default();
         let a = Scope::Conversation("a");
@@ -909,7 +921,7 @@ mod tests {
             asks(&h.gate_vetted(
                 "mcp-slack",
                 "post",
-                ToolDefinition::default(),
+                unhinted(),
                 true,
                 true,
                 json!({}),

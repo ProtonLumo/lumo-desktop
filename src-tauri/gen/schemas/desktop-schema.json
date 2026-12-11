@@ -291,6 +291,12 @@
           "markdownDescription": "Reports whether the OS credential store is reachable on this machine."
         },
         {
+          "description": "Lists installed Chromium browsers the Chrome DevTools connector can launch.",
+          "type": "string",
+          "const": "allow-list-chromium-browsers",
+          "markdownDescription": "Lists installed Chromium browsers the Chrome DevTools connector can launch."
+        },
+        {
           "description": "Lists configured MCP servers.",
           "type": "string",
           "const": "allow-list-mcp-servers",
@@ -433,6 +439,12 @@
           "type": "string",
           "const": "allow-start-browser-login",
           "markdownDescription": "Start browser-based sign-in from the bundled sign-in page."
+        },
+        {
+          "description": "Reads a file the user just dropped or pasted into the main window, by the id the desktop app handed to the page.",
+          "type": "string",
+          "const": "allow-take-handed-off-file",
+          "markdownDescription": "Reads a file the user just dropped or pasted into the main window, by the id the desktop app handed to the page."
         },
         {
           "description": "Read and clear the tab the settings page was asked to open on.",

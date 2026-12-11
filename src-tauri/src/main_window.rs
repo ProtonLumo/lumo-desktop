@@ -5,6 +5,13 @@ use crate::{downloads, settings, tray, updater, webview};
 
 pub const LABEL: &str = "lumo-window";
 
+/// Passed by the OS login item so a launch at login starts in the tray.
+pub const AUTOSTART_ARG: &str = "--autostart";
+
+pub fn launched_at_login() -> bool {
+    std::env::args().any(|arg| arg == AUTOSTART_ARG)
+}
+
 const BUNDLED_PAGES_CAPABILITY: &str = include_str!("../capabilities/default.json");
 
 /// The bundled pages' permissions, granted to the hosted web app only at `lumo_url`'s exact
@@ -39,6 +46,7 @@ pub fn build(app: &App) -> tauri::Result<WebviewWindow> {
     let window = window.incognito(true);
     let window = window
         .title("Lumo: Your Private AI Assistant")
+        .general_autofill_enabled(false)
         .visible(crate::e2e_testing_enabled())
         .inner_size(1200.0, 800.0)
         .prevent_overflow()
@@ -56,7 +64,9 @@ pub fn build(app: &App) -> tauri::Result<WebviewWindow> {
         .initialization_script(include_str!("../dist/scripts/skills.js"))
         .initialization_script(include_str!("../dist/scripts/quick-ask.js"))
         .initialization_script(include_str!("../dist/scripts/download-feedback.js"))
+        .initialization_script(include_str!("../dist/scripts/file-handoff.js"))
         .initialization_script(include_str!("../dist/scripts/theme-reporter.js"))
+        .initialization_script(include_str!("../dist/scripts/spellcheck-off.js"))
         .on_download(downloads::on_download)
         .disable_drag_drop_handler()
         .on_navigation({
@@ -71,6 +81,8 @@ pub fn build(app: &App) -> tauri::Result<WebviewWindow> {
 
     #[cfg(target_os = "linux")]
     allow_microphone(&window);
+    #[cfg(target_os = "linux")]
+    crate::file_handoff::install(&window);
     #[cfg(target_os = "macos")]
     crate::subframe_navigation::install(&window);
     #[cfg(target_os = "macos")]

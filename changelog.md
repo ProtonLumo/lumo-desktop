@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.5.12]
+
+### Added
+
+- Connectors: Proton Mail lists attachment metadata (filename, MIME type, approximate size) in message summaries.
+- Connectors: Proton Mail `get_attachment` reads one attachment by part number, up to 5 MiB. It asks by default.
+- Connectors: Proton Mail can send from a chosen address of the Bridge account.
+- Connectors: Chrome DevTools can launch more chromium-based browsers, each with its own profile. Installed browsers are discovered on macOS, Windows and Linux; Snap installs are skipped.
+- Connectors: Chrome DevTools has headless and slim options.
+- Build: The updater is an optional Cargo feature, on by default.
+
+### Changed
+
+- Launch at login starts in the tray without a window; on macOS the Dock icon stays hidden.
+- Windows: Left-clicking the tray icon opens the window; right-click opens the menu.
+- Connectors: Every built-in tool declares its approval policy.
+- Spell checking is off in all webviews.
+- Windows: WebView2 form autofill is off.
+
+### Fixed
+
+- Windows: The sign-in link opens through the shell API instead of PowerShell or Explorer, and a failed browser launch is reported on the sign-in page.
+- Linux: Undo and redo shortcuts work in text fields.
+- Linux: Files can be dropped or pasted (Ctrl+V, right-click paste, copied images). Files over the web app's 25 MB limit are skipped with a dialog.
+- Connectors: Proton Mail parses non-ASCII attachment names.
+- Connectors: Proton Mail keeps listing messages whose attachment structure is unreadable.
+- Connectors: Proton Mail reports SMTP auth failures as connection errors instead of rejected emails.
+
 ## [0.5.11]
 
 ### Changed

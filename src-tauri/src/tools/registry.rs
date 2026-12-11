@@ -81,6 +81,10 @@ impl Connector for ConnectorHandle {
         self.inner.request_url(tool_name, input)
     }
 
+    fn returns_file(&self, tool_name: &str, input: &Value) -> bool {
+        self.inner.returns_file(tool_name, input)
+    }
+
     async fn invoke(&self, tool_name: &str, input: Value) -> Result<Value, ToolError> {
         if self.is_retired() {
             return Err(ToolError::Retired);
@@ -637,9 +641,7 @@ impl ToolRegistry {
         .await?;
 
         let scope = self.result_store.scope();
-        let allow_file = connector_id == "filesystem"
-            && tool_name == "fs_read"
-            && input.get("format").and_then(Value::as_str) == Some("file");
+        let allow_file = connector.returns_file(tool_name, &input);
         let result = self
             .invoke_once_retrying(&connector, tool_name, input, read_only)
             .await;

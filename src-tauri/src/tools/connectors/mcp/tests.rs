@@ -56,6 +56,59 @@ fn url_and_scopes(config: &McpServerConfig) -> (&str, &[String]) {
     }
 }
 
+#[test]
+fn saved_chrome_devtools_server_moves_to_the_pinned_version_and_keeps_its_browser() {
+    fn npx(id: &str, args: &[&str]) -> McpServerConfig {
+        McpServerConfig {
+            transport: McpTransport::Stdio {
+                command: "npx".into(),
+                args: args.iter().map(|a| (*a).to_string()).collect(),
+                env: HashMap::new(),
+                secret_env: vec![],
+            },
+            ..stdio(id)
+        }
+    }
+    fn args(config: &McpServerConfig) -> &[String] {
+        match &config.transport {
+            McpTransport::Stdio { args, .. } => args,
+            _ => panic!("expected a stdio server"),
+        }
+    }
+
+    let brave = [
+        "--executablePath",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    ];
+    let mut servers = vec![
+        npx(
+            "chrome-devtools",
+            &[
+                &["-y", "chrome-devtools-mcp@1.9.0", "--no-usage-statistics"],
+                &brave[..],
+            ]
+            .concat(),
+        ),
+        npx("other", &["-y", "chrome-devtools-mcp@1.9.0"]),
+    ];
+
+    assert!(migrations::migrate_chrome_devtools_pin(&mut servers));
+    assert_eq!(
+        args(&servers[0]),
+        [
+            &[
+                "-y",
+                migrations::CHROME_DEVTOOLS_MCP_PACKAGE,
+                "--no-usage-statistics"
+            ],
+            &brave[..]
+        ]
+        .concat()
+    );
+    assert_eq!(args(&servers[1]), ["-y", "chrome-devtools-mcp@1.9.0"]);
+    assert!(!migrations::migrate_chrome_devtools_pin(&mut servers));
+}
+
 #[tokio::test]
 async fn legacy_atlassian_endpoints_move_to_v2_with_explicit_scopes() {
     let mut servers = vec![
@@ -152,8 +205,12 @@ impl ToolCache for std::sync::Arc<RememberedTools> {
 fn a_tool(name: &str) -> ToolDefinition {
     ToolDefinition {
         name: name.into(),
+        title: None,
         description: name.into(),
-        ..Default::default()
+        input_schema: Value::Null,
+        read_only: None,
+        open_world: None,
+        policy: ToolPolicy::Ask,
     }
 }
 
@@ -199,7 +256,7 @@ fn discovery_and_cache_preserve_explicit_read_only_classification() {
         assert_eq!(cached.read_only, hint);
     }
     let legacy: ToolDefinition = serde_json::from_value(serde_json::json!({
-        "name": "probe", "description": "", "input_schema": {}
+        "name": "probe", "description": "", "input_schema": {}, "policy": "ask"
     }))
     .unwrap();
     assert_eq!(legacy.read_only, None);

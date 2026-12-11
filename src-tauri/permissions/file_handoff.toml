@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-take-handed-off-file"
+description = "Reads a file the user just dropped or pasted into the main window, by the id the desktop app handed to the page."
+commands.allow = ["take_handed_off_file"]

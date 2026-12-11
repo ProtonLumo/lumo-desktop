@@ -7,7 +7,7 @@ pub fn definition() -> ToolDefinition {
         name: "tool_results__read".into(), title: None,
         description: "Read a bounded page of a previously completed tool's output using its result_id. This never reruns the original tool, including writes. The limit counts UTF-8 content bytes, excluding the page header. Offsets are UTF-8 bytes; follow next_offset until null. References expire on logout, restart or cache eviction. If unavailable, narrow a read-only source query; never repeat a write to recover output.".into(),
         input_schema: json!({"type":"object","properties":{"result_id":{"type":"string"},"offset":{"type":"integer","minimum":0,"default":0},"limit":{"type":"integer","minimum":1,"maximum":16000,"default":16000}},"required":["result_id"]}),
-        policy: Default::default(),
+        policy: super::connector_state::ToolPolicy::AutoApprove,
         read_only: Some(true),
         open_world: None,
     }
@@ -42,7 +42,12 @@ mod tests {
         fn tools(&self) -> Vec<ToolDefinition> {
             vec![ToolDefinition {
                 name: "update".into(),
-                ..Default::default()
+                title: None,
+                description: String::new(),
+                input_schema: Value::Null,
+                read_only: None,
+                open_world: None,
+                policy: crate::tools::connector_state::ToolPolicy::AutoApprove,
             }]
         }
         fn readiness(&self) -> Readiness {

@@ -8,12 +8,15 @@ use super::super::exposure::{Exposure, ToolRisk};
 use super::super::icons::bundled_icon_data_uri;
 use super::super::registry::{Connector, ConnectorDescriptor, Credentialed, ToolDefinition};
 use crate::account::AccountId;
+use async_imap::imap_proto::SectionPath;
 use async_imap::types::{Fetch, Name, NameAttribute};
 use async_trait::async_trait;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use futures::TryStreamExt;
 use lettre::AsyncTransport;
 use log::warn;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::RwLock;
 use std::time::Duration;
 use tauri::AppHandle;
@@ -28,11 +31,16 @@ mod transport;
 
 use config::{validate_config, SetupInput};
 use message::{
-    build_outgoing_message, build_search_query, full_message, limit_arg, message_summary,
-    read_format_arg, recent_days_arg, recent_since_query, string_arg,
+    attachment_parts, build_outgoing_message, build_search_query, check_filename, decode_part,
+    find_attachment, full_message, limit_arg, message_summary, part_arg, read_format_arg,
+    recent_days_arg, recent_since_query, string_arg, uid_arg,
 };
-use schema::{list_schema, mailboxes_schema, read_schema, search_schema, send_schema, tool};
-use transport::{connect_imap, describe_connection_error, security_name, smtp_transport};
+use schema::{
+    attachment_schema, list_schema, mailboxes_schema, read_schema, search_schema, send_schema, tool,
+};
+use transport::{
+    connect_imap, describe_connection_error, rejects_message, security_name, smtp_transport,
+};
 
 pub use config::{AccountConfigFile, ConfigFile, ProtonMailConfig};
 
@@ -46,6 +54,7 @@ const MAX_RECENT_DAYS: u64 = 365;
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 const MAX_BODY_CHARS: usize = 100_000;
 const MAX_HTML_CHARS: usize = 250_000;
+const MAX_ATTACHMENT_BYTES: u64 = 5 * 1024 * 1024;
 
 type ImapSession = async_imap::Session<TlsStream<TcpStream>>;
 
@@ -208,7 +217,7 @@ impl ProtonMailConnector {
         let stream = timeout(
             IO_TIMEOUT,
             session.uid_fetch(
-                uid_set,
+                &uid_set,
                 "(UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER])",
             ),
         )
@@ -232,12 +241,44 @@ impl ProtonMailConnector {
                     .cmp(&a.get("uid").and_then(Value::as_u64))
             })
         });
-        let messages = messages
+        let mut messages = messages
             .into_iter()
             .map(|(_, message)| message)
             .collect::<Vec<_>>();
-        let _ = timeout(IO_TIMEOUT, session.logout()).await;
+        // A reply the parser rejects can leave the session unusable, so it is dropped unclosed.
+        match Self::fetch_attachments(&mut session, &uid_set).await {
+            Some(mut attachments) => {
+                for message in &mut messages {
+                    let uid = message.get("uid").and_then(Value::as_u64);
+                    if let Some(found) = uid.and_then(|uid| attachments.remove(&(uid as u32))) {
+                        message["attachments"] = json!(found);
+                    }
+                }
+                let _ = timeout(IO_TIMEOUT, session.logout()).await;
+            }
+            None => warn!("listing Proton Mail messages without attachments: structure unreadable"),
+        }
         Ok(json!({ "mailbox": mailbox, "messages": messages }))
+    }
+
+    async fn fetch_attachments(
+        session: &mut ImapSession,
+        uid_set: &str,
+    ) -> Option<HashMap<u32, Vec<Value>>> {
+        let stream = timeout(
+            IO_TIMEOUT,
+            session.uid_fetch(uid_set, "(UID BODYSTRUCTURE)"),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        let fetches: Vec<Fetch> = timeout(IO_TIMEOUT, stream.try_collect()).await.ok()?.ok()?;
+        Some(
+            fetches
+                .iter()
+                .filter_map(|fetch| Some((fetch.uid?, attachment_parts(fetch.bodystructure()?))))
+                .collect(),
+        )
     }
 
     async fn list_mailboxes(&self) -> Result<Value, ToolError> {
@@ -280,11 +321,7 @@ impl ProtonMailConnector {
     async fn read_message(&self, input: Value) -> Result<Value, ToolError> {
         let mailbox = string_arg(&input, "mailbox").unwrap_or("INBOX");
         let format = read_format_arg(&input)?;
-        let uid = input
-            .get("uid")
-            .and_then(Value::as_u64)
-            .filter(|uid| *uid > 0 && *uid <= u32::MAX as u64)
-            .ok_or_else(|| ToolError::InvalidInput("uid must be a positive integer".into()))?;
+        let uid = uid_arg(&input)?;
         let mut session = self.with_session().await?;
         timeout(IO_TIMEOUT, session.select(mailbox))
             .await
@@ -319,6 +356,96 @@ impl ProtonMailConnector {
         result
     }
 
+    async fn fetch_uid(
+        session: &mut ImapSession,
+        uid: u32,
+        query: &str,
+    ) -> Result<Vec<Fetch>, ToolError> {
+        let stream = timeout(IO_TIMEOUT, session.uid_fetch(uid.to_string(), query))
+            .await
+            .map_err(|_| ToolError::ExecutionFailed("reading attachment timed out".into()))?
+            .map_err(|e| ToolError::ExecutionFailed(format!("reading attachment failed: {e}")))?;
+        timeout(IO_TIMEOUT, stream.try_collect())
+            .await
+            .map_err(|_| ToolError::ExecutionFailed("reading attachment timed out".into()))?
+            .map_err(|e| ToolError::ExecutionFailed(format!("reading attachment failed: {e}")))
+    }
+
+    async fn get_attachment(&self, input: Value) -> Result<Value, ToolError> {
+        let mailbox = string_arg(&input, "mailbox").unwrap_or("INBOX");
+        let uid = uid_arg(&input)?;
+        let path = part_arg(&input)?;
+        let part = path
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(".");
+        let filename = input
+            .get("filename")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ToolError::InvalidInput("filename is required".into()))?;
+        let mut session = self.with_session().await?;
+        timeout(IO_TIMEOUT, session.select(mailbox))
+            .await
+            .map_err(|_| ToolError::ExecutionFailed("selecting mailbox timed out".into()))?
+            .map_err(|e| ToolError::ExecutionFailed(format!("could not select mailbox: {e}")))?;
+        let result = Self::read_attachment(&mut session, uid, &path, &part, filename).await;
+        let _ = timeout(IO_TIMEOUT, session.logout()).await;
+        result
+    }
+
+    async fn read_attachment(
+        session: &mut ImapSession,
+        uid: u32,
+        path: &[u32],
+        part: &str,
+        filename: &str,
+    ) -> Result<Value, ToolError> {
+        let structures = Self::fetch_uid(session, uid, "(UID BODYSTRUCTURE)").await?;
+        let (attachment, encoding) = structures
+            .first()
+            .and_then(Fetch::bodystructure)
+            .and_then(|structure| find_attachment(structure, part))
+            .ok_or_else(|| {
+                ToolError::InvalidInput(format!(
+                    "message {uid} has no attachment at part {part}; use a part listed in the message's attachments"
+                ))
+            })?;
+        check_filename(&attachment, filename)?;
+        let too_large = || {
+            ToolError::InvalidInput(format!(
+                "attachment exceeds the {} MiB limit",
+                MAX_ATTACHMENT_BYTES / 1024 / 1024
+            ))
+        };
+        if attachment["size"].as_u64().unwrap_or(0) > MAX_ATTACHMENT_BYTES {
+            return Err(too_large());
+        }
+        let bodies = Self::fetch_uid(session, uid, &format!("(UID BODY.PEEK[{part}])")).await?;
+        let raw = bodies
+            .first()
+            .and_then(|fetch| fetch.section(&SectionPath::Part(path.to_vec(), None)))
+            .ok_or_else(|| ToolError::ExecutionFailed("attachment could not be read".into()))?;
+        let bytes = decode_part(raw, encoding)
+            .ok_or_else(|| ToolError::ExecutionFailed("attachment could not be decoded".into()))?;
+        if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {
+            return Err(too_large());
+        }
+        let name = attachment["filename"]
+            .as_str()
+            .map_or_else(|| format!("attachment-{part}"), str::to_string);
+        Ok(json!({
+            "type": "lumo_file",
+            "file_id": uuid::Uuid::new_v4().to_string(),
+            "path": name,
+            "name": name,
+            "size": bytes.len(),
+            "mime_type": attachment["mime_type"],
+            "binary": bytes.contains(&0) || std::str::from_utf8(&bytes).is_err(),
+            "data": STANDARD.encode(&bytes),
+        }))
+    }
+
     async fn send_email(&self, input: Value) -> Result<Value, ToolError> {
         let config = self.current_config()?;
         let password = self.current_password().await?;
@@ -328,7 +455,11 @@ impl ProtonMailConnector {
             .await
             .map_err(|_| ToolError::ExecutionFailed("sending email timed out".into()))?
             .map_err(|e| {
-                ToolError::Unreachable(describe_connection_error("SMTP", &e.to_string()))
+                if rejects_message(e.status()) {
+                    ToolError::InvalidInput(format!("Bridge rejected the email: {e}"))
+                } else {
+                    ToolError::Unreachable(describe_connection_error("SMTP", &e.to_string()))
+                }
             })?;
         Ok(json!({ "sent": response.is_positive() }))
     }
@@ -336,7 +467,8 @@ impl ProtonMailConnector {
 
 pub(crate) fn risk(tool_name: &str) -> ToolRisk {
     match tool_name {
-        "list_mailboxes" | "list_messages" | "search_messages" | "read_message" => ToolRisk {
+        "list_mailboxes" | "list_messages" | "search_messages" | "read_message"
+        | "get_attachment" => ToolRisk {
             exposes: Exposure::MAIL,
             sends_data: false,
             own_account_only: false,
@@ -383,6 +515,10 @@ impl Connector for ProtonMailConnector {
         risk(tool_name)
     }
 
+    fn returns_file(&self, tool_name: &str, _input: &Value) -> bool {
+        tool_name == "get_attachment"
+    }
+
     fn readiness(&self) -> Readiness {
         let has_config = self
             .config
@@ -405,33 +541,44 @@ impl Connector for ProtonMailConnector {
                 "List mailboxes",
                 "List the mailbox names that the other mail tools accept.",
                 mailboxes_schema(),
+                ToolPolicy::AutoApprove,
             ),
             tool(
                 "list_messages",
                 "List messages",
-                "List recently received messages in a mailbox, newest first. Defaults to the last 30 days.",
+                "List recently received messages in a mailbox, newest first. Defaults to the last 30 days. Each message lists its attachments with filename, MIME type and approximate size in bytes.",
                 list_schema(),
+                ToolPolicy::AutoApprove,
             ),
             tool(
                 "search_messages",
                 "Search messages",
-                "Search messages using structured IMAP filters.",
+                "Search messages using structured IMAP filters. Each message lists its attachments with filename, MIME type and approximate size in bytes.",
                 search_schema(),
+                ToolPolicy::AutoApprove,
             ),
             tool(
                 "read_message",
                 "Read message",
                 "Read one message by mailbox and UID as plain text, HTML, or both.",
                 read_schema(),
+                ToolPolicy::AutoApprove,
+            ),
+            tool(
+                "get_attachment",
+                "Get attachment",
+                "Read one attachment by mailbox, message UID and the part number listed in the message's attachments. Attachments over 5 MiB are refused.",
+                attachment_schema(),
+                ToolPolicy::Ask,
             ),
             ToolDefinition {
-                policy: ToolPolicy::Ask,
                 read_only: Some(false),
                 ..tool(
                     "send_email",
                     "Send email",
                     "Send a plain-text email, optionally with an HTML alternative, through Proton Mail Bridge.",
                     send_schema(),
+                    ToolPolicy::Ask,
                 )
             },
         ]
@@ -443,6 +590,7 @@ impl Connector for ProtonMailConnector {
             "list_messages" => self.list_messages(input).await,
             "search_messages" => self.search_messages(input).await,
             "read_message" => self.read_message(input).await,
+            "get_attachment" => self.get_attachment(input).await,
             "send_email" => self.send_email(input).await,
             _ => Err(ToolError::UnknownTool(tool_name.into())),
         }

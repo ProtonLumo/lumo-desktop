@@ -22,6 +22,29 @@ pub const ATLASSIAN_MCP_SCOPES: &[&str] = &[
     "search:rovo:agent-interface",
 ];
 
+/// Mirrors the `mcp-chrome-devtools` preset in `webview/pages/settings/index.js`.
+pub const CHROME_DEVTOOLS_MCP_PACKAGE: &str = "chrome-devtools-mcp@1.13.0";
+
+/// Moves the saved Chrome DevTools server to the pinned package version, leaving its other
+/// arguments alone. Returns whether it changed anything.
+pub fn migrate_chrome_devtools_pin(servers: &mut [McpServerConfig]) -> bool {
+    let mut changed = false;
+    for server in servers.iter_mut().filter(|s| s.id == "chrome-devtools") {
+        if let McpTransport::Stdio { command, args, .. } = &mut server.transport {
+            if command != "npx" {
+                continue;
+            }
+            for arg in args.iter_mut() {
+                if arg.starts_with("chrome-devtools-mcp@") && arg != CHROME_DEVTOOLS_MCP_PACKAGE {
+                    *arg = CHROME_DEVTOOLS_MCP_PACKAGE.to_string();
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+
 /// Atlassian removes the v1 endpoints in March 2027.
 fn is_legacy_atlassian_url(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|url| {

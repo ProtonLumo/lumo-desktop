@@ -38,10 +38,13 @@ pub fn run() {
             })
             .build(),
     );
+    #[cfg(target_os = "linux")]
+    let builder = builder.plugin(crate::editing_shortcuts::init());
     #[cfg(feature = "e2e-webdriver")]
     let builder = builder
         .plugin(tauri_plugin_wdio_webdriver::init())
         .plugin(tauri_plugin_wdio::init());
+    let builder = updater::init(builder);
     builder
         .invoke_handler(|invoke| {
             let app = invoke.message.webview().app_handle().clone();
@@ -75,6 +78,7 @@ pub fn run() {
                 notifications::desktop_notification_show,
                 notifications::desktop_notification_open_settings,
                 downloads::reveal_download,
+                crate::file_handoff::take_handed_off_file,
                 pdf_export::export_pdf,
                 schedules::bridge::schedule_connect,
                 schedules::bridge::schedule_replace,
@@ -96,6 +100,7 @@ pub fn run() {
                 tools::commands::disconnect_connector,
                 tools::commands::save_mcp_server,
                 tools::commands::list_mcp_servers,
+                tools::commands::list_chromium_browsers,
                 tools::commands::remove_mcp_server,
                 tools::commands::pick_directory,
             ];
@@ -104,7 +109,6 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             #[cfg(feature = "e2e-webdriver")]
             {
@@ -121,6 +125,7 @@ pub fn run() {
             }
             app.manage(updater::UpdateState::default());
             app.manage(downloads::Downloads::default());
+            app.manage(crate::file_handoff::FileHandoff::default());
             // First line of every launch: the log appends across sessions, and a bug report is
             // only useful with the version and platform it came from.
             info!(
@@ -226,12 +231,25 @@ pub fn run() {
             #[cfg(not(feature = "e2e-webdriver"))]
             {
                 app.handle()
-                    .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))?;
+                    .plugin(tauri_plugin_autostart::init(
+                        MacosLauncher::LaunchAgent,
+                        Some(vec![main_window::AUTOSTART_ARG]),
+                    ))?;
                 let autostart_manager = app.autolaunch();
                 if settings.launch_at_startup {
                     let _ = autostart_manager.enable();
                 } else {
                     let _ = autostart_manager.disable();
+                }
+
+                // restart() relaunches with Env's args. unmanage frees the old Env, so any live
+                // State<Env> would dangle; none exists yet during setup. Don't move this later.
+                if main_window::launched_at_login() {
+                    #[allow(deprecated)]
+                    if let Some(mut env) = app.unmanage::<tauri::Env>() {
+                        env.args_os.retain(|arg| arg != main_window::AUTOSTART_ARG);
+                        app.manage(env);
+                    }
                 }
             }
 
@@ -261,6 +279,11 @@ pub fn run() {
             {
                 crate::unhandled_keys::install();
                 app.set_activation_policy(tauri::ActivationPolicy::Regular);
+                if main_window::launched_at_login() {
+                    if let Err(e) = app.handle().set_dock_visibility(false) {
+                        warn!("failed to hide Dock icon: {e}");
+                    }
+                }
             }
 
             if global_shortcuts && settings.search_shortcut_enabled {

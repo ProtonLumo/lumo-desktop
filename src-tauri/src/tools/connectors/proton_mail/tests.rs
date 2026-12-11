@@ -1,11 +1,13 @@
 use super::config::ConnectionSecurity;
 use super::message::{
-    mailbox_list, parse_full_message, parse_message_summary, truncate_chars,
-    validate_outgoing_body, ReadFormat,
+    attachment_parts, check_filename, decode_part, find_attachment, mailbox_list,
+    parse_full_message, parse_message_summary, part_arg, truncate_chars, validate_outgoing_body,
+    ReadFormat,
 };
-use super::transport::AcceptBridgeCertificate;
+use super::transport::{rejects_message, AcceptBridgeCertificate};
 use super::*;
 use crate::tools::auth::InMemorySecrets;
+use lettre::transport::smtp::response::{Category, Code, Detail, Severity};
 use mail_parser::MessageParser;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -30,7 +32,7 @@ impl ConfigFile for StoredConfig {
 #[test]
 fn mail_read_only_access_excludes_sending() {
     let tools = connector(None, None).tools();
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 6);
     for tool in tools {
         assert_eq!(tool.read_only, Some(tool.name != "send_email"));
     }
@@ -241,6 +243,99 @@ fn fetched_headers_produce_message_summaries() {
     assert_eq!(summary["received_at"], "2026-09-07T10:05:00+02:00");
 }
 
+fn fetched_attachments(response: &[u8]) -> Vec<Value> {
+    let (_, parsed) = async_imap::imap_proto::Response::parse(response).unwrap();
+    let async_imap::imap_proto::Response::Fetch(_, attributes) = parsed else {
+        panic!("not a FETCH response");
+    };
+    attributes
+        .iter()
+        .find_map(|attribute| match attribute {
+            async_imap::imap_proto::AttributeValue::BodyStructure(structure) => {
+                Some(attachment_parts(structure))
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn summaries_list_attachments_but_not_bodies_or_inline_images() {
+    let attachments = fetched_attachments(
+        b"* 1 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \"7bit\" 12 1 NIL NIL NIL NIL)\
+(\"image\" \"png\" (\"name\" \"logo.png\") \"<logo>\" NIL \"base64\" 400 NIL (\"inline\" (\"filename\" \"logo.png\")) NIL NIL)\
+(\"application\" \"pdf\" (\"name\" \"invoice.pdf\") NIL NIL \"base64\" 4000 NIL (\"attachment\" (\"filename\" \"invoice.pdf\")) NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n",
+    );
+    assert_eq!(
+        attachments,
+        vec![
+            json!({"part": "3", "filename": "invoice.pdf", "mime_type": "application/pdf", "size": 2923})
+        ]
+    );
+}
+
+#[test]
+fn only_listed_attachments_can_be_fetched_and_their_bytes_are_decoded() {
+    let response = b"* 1 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" NIL NIL NIL \"quoted-printable\" 12 1 NIL NIL NIL NIL)\
+(\"text\" \"csv\" (\"name\" \"rates.csv\") NIL NIL \"quoted-printable\" 20 1 NIL (\"attachment\" NIL) NIL NIL)\
+(\"application\" \"pdf\" NIL NIL NIL \"base64\" 12 NIL (\"attachment\" (\"filename\" \"a.pdf\")) NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n";
+    let (_, parsed) = async_imap::imap_proto::Response::parse(response).unwrap();
+    let async_imap::imap_proto::Response::Fetch(_, attributes) = &parsed else {
+        panic!("not a FETCH response");
+    };
+    let structure = attributes
+        .iter()
+        .find_map(|attribute| match attribute {
+            async_imap::imap_proto::AttributeValue::BodyStructure(structure) => Some(structure),
+            _ => None,
+        })
+        .unwrap();
+
+    assert!(find_attachment(structure, "1").is_none());
+    let (csv, encoding) = find_attachment(structure, "2").unwrap();
+    assert!(check_filename(&csv, "rates.csv").is_ok());
+    assert!(check_filename(&csv, "a.pdf").is_err());
+    assert_eq!(
+        decode_part(b"Z=C3=BCrich,1.5=\r\n0", encoding).unwrap(),
+        "Zürich,1.50".as_bytes()
+    );
+    let (_, encoding) = find_attachment(structure, "3").unwrap();
+    assert_eq!(
+        decode_part(b"JVBERi0x\r\nLjQ=", encoding).unwrap(),
+        b"%PDF-1.4"
+    );
+    assert!(part_arg(&json!({"part": "2.0"})).is_err());
+    assert!(part_arg(&json!({"part": "BODY"})).is_err());
+}
+
+#[test]
+fn bridge_sends_attachment_names_as_raw_utf8() {
+    let attachments = fetched_attachments(
+        "* 6729 FETCH (UID 6729 BODYSTRUCTURE ((\"text\" \"html\" (\"charset\" \"utf-8\") NIL NIL \"quoted-printable\" 585 14 NIL NIL NIL NIL)\
+(\"image\" \"png\" (\"filename\" \"Screenshot 2026-11-27 at 4.16.13\u{202f}PM.png\" \"name\" \"Screenshot 2026-11-27 at 4.16.13\u{202f}PM.png\") NIL NIL \"base64\" 76234 NIL (\"attachment\" (\"filename\" \"Screenshot 2026-11-27 at 4.16.13\u{202f}PM.png\")) NIL NIL)\
+(\"application\" \"pdf\" (\"filename\" \"報告書.pdf\" \"name\" \"報告書.pdf\") NIL NIL \"base64\" 393332 NIL (\"attachment\" (\"filename\" \"報告書.pdf\")) NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n"
+            .as_bytes(),
+    );
+    assert_eq!(
+        attachments[0]["filename"],
+        "Screenshot 2026-11-27 at 4.16.13\u{202f}PM.png"
+    );
+    assert_eq!(attachments[1]["filename"], "報告書.pdf");
+}
+
+#[test]
+fn non_ascii_attachment_names_are_decoded() {
+    let attachments = fetched_attachments(
+        b"* 1 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" NIL NIL NIL \"7bit\" 1 1 NIL NIL NIL NIL)\
+((\"application\" \"pdf\" NIL NIL NIL \"base64\" 8 NIL (\"attachment\" (\"filename*\" \"utf-8''Re%C3%A7u.pdf\")) NIL NIL)\
+(\"text\" \"csv\" (\"name\" \"=?utf-8?q?Z=C3=BCrich.csv?=\") NIL NIL \"7bit\" 5 1 NIL NIL NIL NIL) \"mixed\" (\"boundary\" \"c\") NIL NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n",
+    );
+    assert_eq!(attachments[0]["part"], "2.1");
+    assert_eq!(attachments[0]["filename"], "Reçu.pdf");
+    assert_eq!(attachments[1]["part"], "2.2");
+    assert_eq!(attachments[1]["filename"], "Zürich.csv");
+}
+
 #[test]
 fn recent_list_defaults_to_a_bounded_window() {
     assert_eq!(recent_days_arg(&json!({})).unwrap(), DEFAULT_RECENT_DAYS);
@@ -251,10 +346,13 @@ fn recent_list_defaults_to_a_bounded_window() {
 
 #[test]
 fn send_is_approval_gated() {
-    let definition = ToolDefinition {
-        policy: ToolPolicy::Ask,
-        ..tool("send_email", "Send email", "Send.", send_schema())
-    };
+    let definition = tool(
+        "send_email",
+        "Send email",
+        "Send.",
+        send_schema(),
+        ToolPolicy::Ask,
+    );
     assert_eq!(definition.policy, ToolPolicy::Ask);
 }
 
@@ -437,4 +535,20 @@ async fn live_bridge_starttls_smoke_test() {
         error.starts_with("IMAP login connection failed:"),
         "TLS failed before login: {error}"
     );
+}
+
+#[test]
+fn bridge_refusing_the_sender_is_a_rejected_email_but_an_auth_failure_is_not() {
+    let reply = |category, detail| {
+        Some(Code::new(
+            Severity::PermanentNegativeCompletion,
+            category,
+            detail,
+        ))
+    };
+    assert!(rejects_message(reply(Category::MailSystem, Detail::Four)));
+    assert!(!rejects_message(reply(
+        Category::Unspecified3,
+        Detail::Five
+    )));
 }

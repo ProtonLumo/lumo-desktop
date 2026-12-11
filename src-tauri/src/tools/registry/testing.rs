@@ -179,9 +179,12 @@ impl Connector for FakeConnector {
             .chain(self.listed.iter().map(String::as_str))
             .map(|name| ToolDefinition {
                 name: name.into(),
+                title: None,
                 description: format!("{name}{}", self.revision.lock().unwrap()),
+                input_schema: Value::Null,
+                read_only: None,
+                open_world: None,
                 policy: self.declared,
-                ..Default::default()
             })
             .collect()
     }

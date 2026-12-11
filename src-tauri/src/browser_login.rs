@@ -224,6 +224,15 @@ async fn begin(app_handle: AppHandle) -> Result<(), String> {
         &redirect_url(&state),
     )?;
 
+    // `open::that` runs PowerShell or Explorer on Windows, which some machines cannot start.
+    let opened = if cfg!(windows) {
+        open::that_detached(&login_url)
+    } else {
+        open::that(&login_url)
+    };
+    // Not the error's text: it can quote the URL, which carries the sign-in key.
+    opened.map_err(|e| format!("failed to open browser: {:?}", e.kind()))?;
+
     app_handle
         .state::<PendingHandoff>()
         .0
@@ -235,8 +244,6 @@ async fn begin(app_handle: AppHandle) -> Result<(), String> {
             state,
         });
 
-    // Not the error's text: it can quote the URL, which carries the sign-in key.
-    open::that(&login_url).map_err(|e| format!("failed to open browser: {:?}", e.kind()))?;
     info!("browser opened; waiting for the callback");
 
     Ok(())
@@ -265,13 +272,19 @@ fn finish(app_handle: &AppHandle, handoff: &Handoff) -> Result<(), String> {
 /// Completion normally arrives via [`handle_deep_link`]. `redeem` covers browsers that refuse a
 /// scheme redirect no user action triggered. Without it a new sign-in replaces any pending one,
 /// so a handoff left over from an earlier sign-in is never redeemed.
+///
+/// Waits for the browser to open, so the sign-in page can report a failure to start.
 #[tauri::command]
-pub fn start_browser_login(app_handle: AppHandle, redeem: bool) {
+pub async fn start_browser_login(app_handle: AppHandle, redeem: bool) -> Result<(), String> {
     if redeem && finish_pending(&app_handle) {
-        return;
+        return Ok(());
     }
 
-    begin_browser_login(&app_handle);
+    discard_pending(&app_handle);
+    begin(app_handle).await.map_err(|e| {
+        error!("{e}");
+        "sign-in could not be started".to_string()
+    })
 }
 
 /// Hand the pending sign-in to the webview without consuming it.

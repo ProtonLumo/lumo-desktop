@@ -136,8 +136,10 @@ import { zendeskSubdomain } from '../../shared/zendesk';
         'mcp-chrome-devtools': {
             transport: 'stdio',
             command: 'npx',
-            args: ['-y', 'chrome-devtools-mcp@1.9.0', "--no-usage-statistics"],
+            // Keep the version in step with CHROME_DEVTOOLS_MCP_PACKAGE in mcp/migrations.rs.
+            args: ['-y', 'chrome-devtools-mcp@1.13.0', "--no-usage-statistics"],
             auth: 'none',
+            browserOptions: true,
         },
         'mcp-slack': {
           scopes: [
@@ -384,6 +386,7 @@ import { zendeskSubdomain } from '../../shared/zendesk';
     let manifests = [];
     let desktopFeatureFlags = { experimentalConnectors: false };
     let mcpServers = [];
+    let chromiumBrowsers = [];
     let loadError = null;
     let secureStorageAvailable = true;
     let activeConnectorId = null;
@@ -1228,6 +1231,12 @@ import { zendeskSubdomain } from '../../shared/zendesk';
             console.error('list_mcp_servers failed', e);
         }
         try {
+            chromiumBrowsers = await invoke('list_chromium_browsers');
+        } catch (e) {
+            chromiumBrowsers = [];
+            console.error('list_chromium_browsers failed', e);
+        }
+        try {
             secureStorageAvailable = await invoke('is_secure_storage_available');
         } catch (e) {
             // Assume available: a failed check must not produce a banner claiming the
@@ -1544,12 +1553,59 @@ import { zendeskSubdomain } from '../../shared/zendesk';
         );
     }
 
-    function renderMcpStdioPresetAuth(container, preset) {
+    function mcpBrowserArgs(preset) {
+        const args = [...preset.args];
+        if (document.getElementById('mcp-headless')?.checked) args.push('--headless');
+        if (document.getElementById('mcp-slim')?.checked) args.push('--slim');
+        const browserId = document.getElementById('mcp-browser')?.value;
+        const browser = chromiumBrowsers.find(b => b.id === browserId);
+        if (browser) {
+            args.push('--executablePath', browser.executable, '--userDataDir', browser.user_data_dir);
+        }
+        return args;
+    }
+
+    function renderMcpStdioPresetAuth(container, preset, server, connected) {
+        const args = createFieldRow('Args', ((server?.args) || preset.args || []).join(' '), 'field-value-mono');
         container.replaceChildren(
             infoParagraph('Runs locally on this device — no credentials to enter.'),
             createFieldRow('Command', preset.command, 'field-value-mono'),
-            createFieldRow('Args', (preset.args || []).join(' '), 'field-value-mono')
+            args
         );
+        if (!preset.browserOptions || connected) return;
+        const select = document.createElement('select');
+        select.id = 'mcp-browser';
+        for (const browser of [{ id: 'chrome', label: 'Google Chrome' }, ...chromiumBrowsers]) {
+            const option = document.createElement('option');
+            option.value = browser.id;
+            option.textContent = browser.label;
+            option.selected = Boolean(browser.executable) && Boolean(server?.args?.includes(browser.executable));
+            select.appendChild(option);
+        }
+        const headless = checkboxGroup({
+            id: 'mcp-headless',
+            checked: Boolean(server?.args?.includes('--headless')),
+            labelText: 'Run in background (no browser window)',
+        });
+        const slim = checkboxGroup({
+            id: 'mcp-slim',
+            checked: Boolean(server?.args?.includes('--slim')),
+            labelText: 'Basic tools only: navigate, run JavaScript, screenshot',
+        });
+        const command = args.previousSibling;
+        container.insertBefore(formFieldWithControl('Browser', select), command);
+        container.insertBefore(
+            infoParagraph('Only Google Chrome is officially supported by Chrome DevTools MCP. Other Chromium browsers may not work fully.'),
+            command
+        );
+        container.insertBefore(headless, command);
+        container.insertBefore(slim, command);
+        const showArgs = () => {
+            args.lastChild.textContent = mcpBrowserArgs(preset).join(' ');
+        };
+        select.onchange = showArgs;
+        headless.querySelector('input').onchange = showArgs;
+        slim.querySelector('input').onchange = showArgs;
     }
 
     function renderMcpByoAuth(container, preset, server) {
@@ -1907,7 +1963,7 @@ import { zendeskSubdomain } from '../../shared/zendesk';
                     connected: true,
                 });
             } else if (preset && preset.transport === 'stdio') {
-                renderMcpStdioPresetAuth(container, preset);
+                renderMcpStdioPresetAuth(container, preset, server, isConnected(manifest));
             } else if (id === 'mcp-figma') {
                 renderFigmaMcpAuth(container, { preset, connected: isConnected(manifest) });
             } else if (preset && preset.auth === 'none' && preset.url) {
@@ -2229,7 +2285,7 @@ import { zendeskSubdomain } from '../../shared/zendesk';
                                 display_name: preset.name,
                                 transport: 'stdio',
                                 command: preset.command,
-                                args: preset.args,
+                                args: preset.browserOptions ? mcpBrowserArgs(preset) : preset.args,
                                 env,
                             },
                         });

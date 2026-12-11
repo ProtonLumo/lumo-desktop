@@ -3,7 +3,7 @@
 use log::{error, warn};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Theme};
 
 use crate::dialog::branded;
@@ -43,6 +43,7 @@ pub fn sync_icon_for_theme(app: &AppHandle) {
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "Show App", true, None::<&str>)?;
     let settings_item = MenuItem::with_id(app, "settings", "Settings", true, Some("CmdOrCtrl+,"))?;
+    #[cfg(feature = "updater")]
     let update_item = MenuItem::with_id(
         app,
         "check-updates",
@@ -63,6 +64,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         true,
         &[
             &about_item,
+            #[cfg(feature = "updater")]
             &update_item,
             &PredefinedMenuItem::separator(app)?,
             &settings_item,
@@ -96,6 +98,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         &[
             &show_item,
             &settings_item,
+            #[cfg(feature = "updater")]
             &update_item,
             &about_item,
             &quit_item,
@@ -106,6 +109,23 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .icon(icon_for_theme(system_theme(app)))
         .icon_as_template(TRAY_ICON_IS_TEMPLATE)
         .menu(&menu)
+        // Windows convention: left click opens the app, right click opens the menu.
+        .show_menu_on_left_click(!cfg!(windows))
+        .on_tray_icon_event(|tray, event| {
+            if !cfg!(windows) {
+                return;
+            }
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                if let Err(e) = main_window::show(tray.app_handle()) {
+                    error!("could not show main window: {e}");
+                }
+            }
+        })
         .build(app)?;
 
     let app_handle = app.clone();

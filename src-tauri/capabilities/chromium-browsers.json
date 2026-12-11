@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "chromium-browsers",
+  "description": "Allow the bundled Settings webview, and not the hosted web app, to list installed Chromium browsers and their local paths.",
+  "webviews": ["settings-overlay"],
+  "permissions": ["allow-list-chromium-browsers"]
+}

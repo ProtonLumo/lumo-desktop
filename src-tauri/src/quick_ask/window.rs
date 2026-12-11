@@ -103,6 +103,8 @@ pub fn show<R: Runtime>(app_handle: &AppHandle<R>) -> tauri::Result<WebviewWindo
             tauri::WebviewUrl::App("search.html".into()),
         )
         .title("Search")
+        .general_autofill_enabled(false)
+        .initialization_script(include_str!("../../dist/scripts/spellcheck-off.js"))
         .decorations(false)
         .skip_taskbar(true)
         .always_on_top(true)

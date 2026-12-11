@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use semver::Version;
-use tauri::{AppHandle, Manager, Runtime, Url};
+use tauri::{AppHandle, Builder, Manager, Runtime, Url, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
@@ -16,6 +16,10 @@ pub struct UpdateState {
     required: AtomicBool,
     // Held through the check, dialog, and installation, including mandatory-update retries.
     busy: AtomicBool,
+}
+
+pub fn init(builder: Builder<Wry>) -> Builder<Wry> {
+    builder.plugin(tauri_plugin_updater::Builder::new().build())
 }
 
 pub fn is_required<R: Runtime>(app: &AppHandle<R>) -> bool {
@@ -205,7 +209,10 @@ async fn run_check(app: &AppHandle, startup: bool) {
         loading.finish().await;
     }
     // Failed checks allow startup so network outages do not prevent application use.
-    if startup && !matches!(&result, Ok(Some((_, true)))) {
+    if startup
+        && !crate::main_window::launched_at_login()
+        && !matches!(&result, Ok(Some((_, true))))
+    {
         if let Err(error) = crate::main_window::show(app) {
             log::warn!("Could not show main window after update check: {error}");
         }

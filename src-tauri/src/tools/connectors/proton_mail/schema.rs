@@ -1,6 +1,7 @@
 //! The tools the connector offers and their input schemas.
 
 use super::{DEFAULT_MESSAGES, DEFAULT_RECENT_DAYS, MAX_MESSAGES, MAX_RECENT_DAYS};
+use crate::tools::connector_state::ToolPolicy;
 use crate::tools::registry::ToolDefinition;
 use serde_json::{json, Value};
 
@@ -9,17 +10,20 @@ pub(super) fn tool(
     title: &str,
     description: &str,
     input_schema: Value,
+    policy: ToolPolicy,
 ) -> ToolDefinition {
     ToolDefinition {
         read_only: match name {
-            "list_mailboxes" | "list_messages" | "search_messages" | "read_message" => Some(true),
+            "list_mailboxes" | "list_messages" | "search_messages" | "read_message"
+            | "get_attachment" => Some(true),
             _ => None,
         },
         name: name.into(),
         title: Some(title.into()),
         description: description.into(),
         input_schema,
-        ..Default::default()
+        open_world: None,
+        policy,
     }
 }
 
@@ -69,10 +73,24 @@ pub(super) fn read_schema() -> Value {
     })
 }
 
+pub(super) fn attachment_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "mailbox": { "type": "string", "default": "INBOX", "description": MAILBOX_DESCRIPTION },
+            "uid": { "type": "integer", "minimum": 1 },
+            "part": { "type": "string", "description": "Part number from the message's attachments, such as 2 or 2.1" },
+            "filename": { "type": "string", "description": "The attachment's filename exactly as listed, shown to the user for approval; empty if the listing has none" }
+        },
+        "required": ["uid", "part", "filename"]
+    })
+}
+
 pub(super) fn send_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
+            "from": { "type": "string", "description": "Sender address, one of the user's Proton addresses. Defaults to the Bridge username" },
             "to": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
             "cc": { "type": "array", "items": { "type": "string" } },
             "bcc": { "type": "array", "items": { "type": "string" } },

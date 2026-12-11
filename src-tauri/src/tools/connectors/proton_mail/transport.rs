@@ -4,6 +4,7 @@ use super::config::{validate_config, ConnectionSecurity, ProtonMailConfig};
 use super::{ImapSession, BRIDGE_HOST, IO_TIMEOUT};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
+use lettre::transport::smtp::response::{Category, Code, Severity};
 use lettre::{AsyncSmtpTransport, Tokio1Executor};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::verify_server_name;
@@ -178,4 +179,12 @@ pub(super) fn describe_connection_error(service: &str, error: &str) -> String {
     } else {
         format!("{service} connection failed: {error}")
     }
+}
+
+/// 55x replies refuse the message itself; 53x auth failures are excluded.
+pub(super) fn rejects_message(code: Option<Code>) -> bool {
+    code.is_some_and(|code| {
+        code.severity == Severity::PermanentNegativeCompletion
+            && code.category == Category::MailSystem
+    })
 }

@@ -36,9 +36,11 @@ const entries = {
     'bridges/schedules.ts': 'schedules.js',
     'bridges/notifications.ts': 'notifications.js',
     'bridges/download-feedback.ts': 'download-feedback.js',
+    'bridges/file-handoff.ts': 'file-handoff.js',
     'bridges/skills.ts': 'skills.js',
     'bridges/quick-ask.ts': 'quick-ask.js',
     'bridges/theme-reporter.ts': 'theme-reporter.js',
+    'bridges/spellcheck-off.ts': 'spellcheck-off.js',
     // Loaded by the local pages in static/.
     'pages/login.ts': 'login.js',
     'pages/search.ts': 'search.js',

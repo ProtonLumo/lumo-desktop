@@ -240,6 +240,10 @@ impl Connector for FilesystemConnector {
         risk(tool_name)
     }
 
+    fn returns_file(&self, tool_name: &str, input: &Value) -> bool {
+        tool_name == "fs_read" && input.get("format").and_then(Value::as_str) == Some("file")
+    }
+
     fn tools(&self) -> Vec<ToolDefinition> {
         let roots = self.core.paths.roots_for_prompt();
         let write_enabled = *self
@@ -266,7 +270,8 @@ impl Connector for FilesystemConnector {
                     },
                     "required": ["query"]
                 }),
-                ..Default::default()
+                open_world: None,
+                policy: ToolPolicy::AutoApprove,
             },
             ToolDefinition {
                 name: "fs_read".into(),
@@ -291,7 +296,8 @@ impl Connector for FilesystemConnector {
                     },
                     "required": ["path"]
                 }),
-                ..Default::default()
+                open_world: None,
+                policy: ToolPolicy::AutoApprove,
             },
         ];
 

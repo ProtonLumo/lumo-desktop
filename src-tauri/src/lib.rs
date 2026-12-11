@@ -3,7 +3,10 @@ mod app;
 mod browser_login;
 mod dialog;
 mod downloads;
+#[cfg(target_os = "linux")]
+mod editing_shortcuts;
 mod feature_flags;
+mod file_handoff;
 #[cfg(target_os = "macos")]
 mod macos_overrides;
 mod main_window;
@@ -24,6 +27,7 @@ mod tools;
 mod tray;
 #[cfg(target_os = "macos")]
 mod unhandled_keys;
+#[cfg_attr(not(feature = "updater"), path = "updater_disabled.rs")]
 mod updater;
 mod webview;
 

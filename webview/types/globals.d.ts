@@ -5,6 +5,12 @@ import type { LumoNotificationsApi } from './notifications';
 import type { LumoQuickAskApi } from './quick-ask';
 
 declare global {
+  type HandedOffFile = { id: string; name: string; type: string };
+
+  type FileHandoff =
+    | { kind: 'drop'; x: number; y: number; files: HandedOffFile[] }
+    | { kind: 'paste'; files: HandedOffFile[] };
+
   type TauriInvokeArgs = Record<string, unknown>;
 
   type TauriInvoke = <T = unknown>(command: string, args?: TauriInvokeArgs) => Promise<T>;
@@ -40,6 +46,8 @@ declare global {
     LumoConnectors?: LumoConnectorsApi;
     LumoSchedules?: LumoSchedulesApi;
     LumoNotifications?: LumoNotificationsApi;
+    /** Called by the shell with files it read natively; see bridges/file-handoff.ts. */
+    __lumoFileHandoff?: (handoff: FileHandoff) => void;
     __lumoDownloadFeedback?: (result: { id: string | null; name: string | null; success: boolean; mac: boolean }) => void;
     LumoSkillRuntime?: SkillRuntime;
     LumoQuickAsk?: LumoQuickAskApi;

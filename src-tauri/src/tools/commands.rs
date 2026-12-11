@@ -1,6 +1,9 @@
 use super::auth::{active_secret_store, Interactive, SecureStorageStatus};
 use super::connector_state::{save_connector_state, ToolPolicy};
-use super::connectors::mcp::{connector_id, on_config_change, on_remove, validate_server_id};
+use super::connectors::mcp::{
+    connector_id, installed_chromium_browsers, on_config_change, on_remove, validate_server_id,
+    ChromiumBrowser,
+};
 use super::connectors::{load_mcp_servers, save_mcp_servers, McpConnector, McpServerConfig};
 use super::registry::{
     ApprovalDecision, CallContext, ConnectorManifest, ToolDefinition, ToolRegistry,
@@ -13,7 +16,7 @@ use crate::account::{record_request_account, AccountId, ActiveAccount};
 use crate::schedules::{bridge::ScheduleToolContext, coordinator::ScheduleCoordinator};
 use log::{debug, info, warn};
 use serde_json::Value;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 const TOOL_RESULT_LOG_LIMIT: usize = 4_000;
@@ -515,6 +518,12 @@ pub async fn save_mcp_server(
         );
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn list_chromium_browsers(app_handle: AppHandle) -> Result<Vec<ChromiumBrowser>, String> {
+    let home = app_handle.path().home_dir().map_err(|e| e.to_string())?;
+    Ok(installed_chromium_browsers(&home).await)
 }
 
 #[tauri::command]

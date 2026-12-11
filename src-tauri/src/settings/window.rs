@@ -40,6 +40,8 @@ fn ensure_overlay(app_handle: &AppHandle) -> Result<(), String> {
 
         let builder = WebviewBuilder::new(LABEL, WebviewUrl::App("settings.html".into()))
             .auto_resize()
+            .general_autofill_enabled(false)
+            .initialization_script(include_str!("../../dist/scripts/spellcheck-off.js"))
             .on_navigation({
                 let app_handle = app_handle.clone();
                 move |url| webview::handle_navigation(&app_handle, url)

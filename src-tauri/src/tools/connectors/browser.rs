@@ -1,4 +1,5 @@
 use crate::tools::auth::{AuthMechanism, Readiness};
+use crate::tools::connector_state::ToolPolicy;
 use crate::tools::error::ToolError;
 use crate::tools::exposure::{Exposure, RequestUrl, ToolRisk};
 use crate::tools::icons::bundled_icon_data_uri;
@@ -173,7 +174,8 @@ impl Connector for BrowserConnector {
                     },
                     "required": ["url"]
                 }),
-                ..Default::default()
+                open_world: None,
+                policy: ToolPolicy::Ask,
             },
             ToolDefinition {
                 name: "navigate".into(),
@@ -189,7 +191,8 @@ impl Connector for BrowserConnector {
                     },
                     "required": ["url"]
                 }),
-                ..Default::default()
+                open_world: None,
+                policy: ToolPolicy::Ask,
             },
         ]
     }

@@ -30,6 +30,7 @@
     "allow-desktop-notification-show",
     "allow-desktop-notification-open-settings",
     "allow-reveal-download",
+    "allow-take-handed-off-file",
     "allow-export-pdf",
     "allow-schedule-connect",
     "allow-schedule-replace",

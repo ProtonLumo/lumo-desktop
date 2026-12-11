@@ -5,6 +5,9 @@ use super::{
     MAX_MESSAGE_BYTES, MAX_RECENT_DAYS,
 };
 use crate::tools::error::ToolError;
+use async_imap::imap_proto::{
+    BodyContentCommon, BodyContentSinglePart, BodyParams, BodyStructure, ContentEncoding,
+};
 use async_imap::types::Fetch;
 use chrono::{Duration as ChronoDuration, NaiveDate, Utc};
 use lettre::message::{Mailbox, MultiPart, SinglePart};
@@ -22,6 +25,25 @@ pub(super) fn string_arg<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
 
 pub(super) fn required_string<'a>(input: &'a Value, key: &str) -> Result<&'a str, ToolError> {
     string_arg(input, key).ok_or_else(|| ToolError::InvalidInput(format!("{key} is required")))
+}
+
+pub(super) fn uid_arg(input: &Value) -> Result<u32, ToolError> {
+    input
+        .get("uid")
+        .and_then(Value::as_u64)
+        .filter(|uid| *uid > 0 && *uid <= u32::MAX as u64)
+        .map(|uid| uid as u32)
+        .ok_or_else(|| ToolError::InvalidInput("uid must be a positive integer".into()))
+}
+
+/// Parses an IMAP section number such as `2` or `2.1`.
+pub(super) fn part_arg(input: &Value) -> Result<Vec<u32>, ToolError> {
+    let invalid =
+        || ToolError::InvalidInput("part must be a section number such as 2 or 2.1".into());
+    required_string(input, "part")?
+        .split('.')
+        .map(|n| n.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(invalid))
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -65,9 +87,13 @@ pub(super) fn build_outgoing_message(username: &str, input: &Value) -> Result<Me
     let body = required_string(input, "body")?;
     let html_body = string_arg(input, "html_body");
     validate_outgoing_body(body, html_body)?;
-    let from = Mailbox::from_str(username).map_err(|e| {
-        ToolError::InvalidInput(format!("Bridge username is not a valid email address: {e}"))
-    })?;
+    let from = match string_arg(input, "from") {
+        Some(address) => Mailbox::from_str(address)
+            .map_err(|e| ToolError::InvalidInput(format!("invalid from address: {e}")))?,
+        None => Mailbox::from_str(username).map_err(|e| {
+            ToolError::InvalidInput(format!("Bridge username is not a valid email address: {e}"))
+        })?,
+    };
     let to = mailbox_list(input, "to", true)?;
     let cc = mailbox_list(input, "cc", false)?;
     let bcc = mailbox_list(input, "bcc", false)?;
@@ -245,6 +271,167 @@ pub(super) fn parse_message_summary(
         "flags": flags
     });
     Some((received_timestamp, value))
+}
+
+/// Lists attachment parts with the IMAP section number that addresses each one.
+pub(super) fn attachment_parts(structure: &BodyStructure<'_>) -> Vec<Value> {
+    let mut found = Vec::new();
+    collect_attachments(structure, &mut Vec::new(), &mut found);
+    found
+        .into_iter()
+        .map(|(attachment, _)| attachment)
+        .collect()
+}
+
+/// Finds a listed attachment by section number, with the transfer encoding of its bytes.
+pub(super) fn find_attachment<'a>(
+    structure: &'a BodyStructure<'a>,
+    part: &str,
+) -> Option<(Value, &'a ContentEncoding<'a>)> {
+    let mut found = Vec::new();
+    collect_attachments(structure, &mut Vec::new(), &mut found);
+    found
+        .into_iter()
+        .find(|(attachment, _)| attachment["part"] == part)
+}
+
+/// The user approves the filename, so a call naming any other file must not run.
+pub(super) fn check_filename(attachment: &Value, given: &str) -> Result<(), ToolError> {
+    let listed = attachment["filename"].as_str().unwrap_or("");
+    if given == listed {
+        return Ok(());
+    }
+    Err(ToolError::InvalidInput(format!(
+        "filename does not match part {}, whose listed filename is {listed:?}",
+        attachment["part"].as_str().unwrap_or("")
+    )))
+}
+
+pub(super) fn decode_part(raw: &[u8], encoding: &ContentEncoding<'_>) -> Option<Vec<u8>> {
+    let name = match encoding {
+        ContentEncoding::Base64 => "base64",
+        ContentEncoding::QuotedPrintable => "quoted-printable",
+        _ => return Some(raw.to_vec()),
+    };
+    let mut message = format!(
+        "Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: {name}\r\n\r\n"
+    )
+    .into_bytes();
+    message.extend_from_slice(raw);
+    let parsed = MessageParser::default().parse(&message)?;
+    Some(parsed.part(0)?.contents().to_vec())
+}
+
+fn collect_attachments<'a>(
+    structure: &'a BodyStructure<'a>,
+    path: &mut Vec<u32>,
+    found: &mut Vec<(Value, &'a ContentEncoding<'a>)>,
+) {
+    let (common, other) = match structure {
+        BodyStructure::Multipart { bodies, .. } => {
+            for (index, body) in bodies.iter().enumerate() {
+                path.push(index as u32 + 1);
+                collect_attachments(body, path, found);
+                path.pop();
+            }
+            return;
+        }
+        BodyStructure::Basic { common, other, .. }
+        | BodyStructure::Text { common, other, .. }
+        | BodyStructure::Message { common, other, .. } => (common, other),
+    };
+    let part = if path.is_empty() {
+        "1".to_string()
+    } else {
+        path.iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(".")
+    };
+    if let Some(attachment) = attachment(common, other, part) {
+        found.push((attachment, &other.transfer_encoding));
+    }
+}
+
+fn attachment(
+    common: &BodyContentCommon<'_>,
+    other: &BodyContentSinglePart<'_>,
+    part: String,
+) -> Option<Value> {
+    let disposition = common.disposition.as_ref();
+    let filename = disposition
+        .and_then(|d| param_value(&d.params, "filename"))
+        .or_else(|| param_value(&common.ty.params, "name"));
+    let is_attachment = match disposition.map(|d| d.ty.to_ascii_lowercase()).as_deref() {
+        Some("attachment") => true,
+        Some("inline") => false,
+        _ => filename.is_some(),
+    };
+    if !is_attachment {
+        return None;
+    }
+    let size = match other.transfer_encoding {
+        // Base64 lines are 76 characters plus CRLF in MIME.
+        ContentEncoding::Base64 => other.octets as u64 * 3 * 76 / (4 * 78),
+        _ => other.octets as u64,
+    };
+    Some(json!({
+        "part": part,
+        "filename": filename,
+        "mime_type": format!("{}/{}", common.ty.ty, common.ty.subtype).to_ascii_lowercase(),
+        "size": size,
+    }))
+}
+
+/// Reads a MIME parameter, decoding RFC 2231 (`name*=utf-8''...`) and RFC 2047 values.
+fn param_value(params: &BodyParams<'_>, key: &str) -> Option<String> {
+    let params = params.as_ref()?;
+    let lookup = |name: &str| {
+        params
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_ref())
+    };
+    if let Some(extended) = lookup(&format!("{key}*")) {
+        if let Some(decoded) = decode_rfc2231(extended) {
+            return Some(decoded);
+        }
+    }
+    let value = lookup(key)?;
+    if value.contains("=?") && !value.contains(['\r', '\n']) {
+        let header = format!("Subject: {value}\r\n\r\n");
+        if let Some(decoded) = MessageParser::default()
+            .parse_headers(header.as_bytes())
+            .and_then(|message| message.subject().map(str::to_string))
+        {
+            return Some(decoded);
+        }
+    }
+    Some(value.to_string())
+}
+
+fn decode_rfc2231(value: &str) -> Option<String> {
+    let mut fields = value.splitn(3, '\'');
+    let charset = fields.next()?;
+    let _language = fields.next()?;
+    let encoded = fields.next()?;
+    if !charset.eq_ignore_ascii_case("utf-8") && !charset.eq_ignore_ascii_case("us-ascii") {
+        return None;
+    }
+    let bytes = encoded.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(index + 1..index + 3)?).ok()?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
 }
 
 pub(super) fn full_message(fetch: &Fetch, format: ReadFormat) -> Option<Value> {

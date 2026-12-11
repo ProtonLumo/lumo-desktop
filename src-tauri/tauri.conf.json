@@ -2,7 +2,7 @@
   "identifier": "me.proton.lumo-app",
   "mainBinaryName": "lumo-desktop",
   "productName": "Lumo",
-  "version": "0.5.11",
+  "version": "0.5.12",
   "build": {
     "beforeDevCommand": "npm run build:webview",
     "beforeBuildCommand": "npm run build:webview && node scripts/build-tools-helper.mjs",

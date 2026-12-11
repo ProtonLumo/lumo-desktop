@@ -1,6 +1,6 @@
 [package]
 name = "lumo"
-version = "0.5.11"
+version = "0.5.12"
 edition = "2021"
 description = "Lumo desktop app for macOS, Windows and Linux"
 authors = ["Eamonn Maguire"]
@@ -23,7 +23,7 @@ required-features = ["test-utils"]
 tauri-build = { version = "^2.6.3", features = [] }
 
 [dependencies]
-semver = "1"
+semver = { version = "1", optional = true }
 tauri = { version = "^2.12.7", features = ["tray-icon", "macos-private-api", "unstable", "image-png"] }
 serde = { version = "1.0.218", features = ["derive"] }
 serde_json = "1.0.139"
@@ -37,14 +37,14 @@ glob = "0.3.2"
 uuid = { version = "1.16.0", features = ["v4", "serde"] }
 base64 = "0.22.1"
 sha2 = "0.10.9"
-open = "5.3.2"
+open = { version = "5.3.2", features = ["shellexecute-on-windows"] }
 url = "2.5.4"
 rmcp = { version = "=3.5.1", features = ["client", "transport-child-process", "transport-io", "transport-streamable-http-client-reqwest", "auth", "reqwest"] }
 # The spawner rmcp already uses; named here so its Windows job-object wrapper is reachable.
 process-wrap = { version = "10.0", features = ["tokio1"] }
 scraper = "0.22"
 rand = "0.9.5"
-async-imap = { version = "0.11.3", default-features = false, features = ["runtime-tokio"] }
+async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
 lettre = { version = "0.11.22", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "rustls-platform-verifier"] }
 mail-parser = "0.11.5"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
@@ -62,12 +62,14 @@ tauri-plugin-global-shortcut = "^2.3.0"
 tauri-plugin-log = "^2.7.0"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = { version = "^2", features = ["deep-link"] }
-tauri-plugin-updater = "^2.10.1"
+tauri-plugin-updater = { version = "^2.10.1", optional = true }
 # Only compiled in with the `e2e-webdriver` feature.
 tauri-plugin-wdio-webdriver = { version = "=1.5.1", optional = true }
 tauri-plugin-wdio = { version = "=1.5.1", optional = true }
 
 [features]
+default = ["updater"]
+updater = ["dep:tauri-plugin-updater", "dep:semver"]
 test-utils = []
 # Explicit opt-in: automation is absent from ordinary application builds.
 e2e-webdriver = ["dep:tauri-plugin-wdio-webdriver", "dep:tauri-plugin-wdio", "tauri/dynamic-acl"]

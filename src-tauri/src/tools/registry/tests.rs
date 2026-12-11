@@ -569,8 +569,12 @@ impl Connector for AccessProbe {
     fn tools(&self) -> Vec<ToolDefinition> {
         vec![ToolDefinition {
             name: "probe".into(),
+            title: None,
+            description: String::new(),
+            input_schema: Value::Null,
             read_only: *self.classification.lock().unwrap(),
-            ..Default::default()
+            open_world: None,
+            policy: ToolPolicy::AutoApprove,
         }]
     }
     fn readiness(&self) -> Readiness {

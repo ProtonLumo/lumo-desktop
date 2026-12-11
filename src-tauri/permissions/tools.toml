@@ -49,6 +49,11 @@ description = "Lists configured MCP servers."
 commands.allow = ["list_mcp_servers"]
 
 [[permission]]
+identifier = "allow-list-chromium-browsers"
+description = "Lists installed Chromium browsers the Chrome DevTools connector can launch."
+commands.allow = ["list_chromium_browsers"]
+
+[[permission]]
 identifier = "allow-remove-mcp-server"
 description = "Removes an MCP server configuration."
 commands.allow = ["remove_mcp_server"]

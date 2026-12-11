@@ -82,7 +82,6 @@ impl ResultStore {
         let mut state = self.lock_state();
         check_scope(&state, scope)?;
         if allow_file
-            && connector == "filesystem"
             && value.get("type").and_then(Value::as_str) == Some("lumo_file")
             && value
                 .get("path")
